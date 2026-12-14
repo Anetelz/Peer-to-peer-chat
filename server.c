@@ -5,6 +5,9 @@
 #include <arpa/inet.h>
 #include <sys/socket.h>
 #include <poll.h>
+#include <signal.h>
+#include <ifaddrs.h>
+#include <net/if.h>
 /*
 <sys/socket.h>	socket(), bind(), connect(), sendto(), recvfrom(), struct sockaddr
 <netinet/in.h>	struct sockaddr_in, struct in_addr, AF_INET, htons()
@@ -33,6 +36,8 @@ int send_all(int fd, const char *msg, size_t len);
 void send_client_list(Client clients[], int client_index);
 void broadcast_new_client(Client clients[], int new_client_index);
 void broadcast_client_left(Client clients[], int leaving_index);
+void address_for(const Client *peer, int recipient_fd, char ip[INET_ADDRSTRLEN]);
+void print_server_addresses(void);
 
 
 int main(void){
@@ -41,6 +46,10 @@ int main(void){
     //char previous_ip[INET_ADDRSTRLEN]; //TODO
     //unsigned short previous_tcp_port; //TODO
     Client clients[MAX_CLIENTS] = {0}; //client array
+
+    // A send() to a closed connection must return an error, not kill the server
+    signal(SIGPIPE, SIG_IGN);
+    setvbuf(stdout, NULL, _IONBF, 0);
 
     //------------------------------------------Setting up the server socket
     char buffer[BUFFER_SIZE];
@@ -86,6 +95,7 @@ int main(void){
         exit(EXIT_FAILURE);
     }
 
+    print_server_addresses();
     printf("Waiting for a client to connect...\n");
 
 
@@ -141,6 +151,7 @@ int main(void){
                     if (socket_fd[i].fd == -1) { //If the socket for connection is not in use
                         
                         socket_fd[i].fd = client_socket_fd; //Add the new client socket to the array
+                        socket_fd[i].revents = 0;
                         clients[i-1].socket_fd = client_socket_fd; //Store the socket to client array
                         clients[i-1].registration_len = 0;
                         clients[i-1].identified = 0;
@@ -154,6 +165,10 @@ int main(void){
                         printf("New client connected!\n");
                         printf("IP: %s\n", clients[i-1].ip);
                         printf("TCP port: %hu\n", clients[i-1].port);
+
+                        if (strncmp(clients[i-1].ip, "127.", 4) == 0) {
+                            printf("Local client: other machines will be given this server's network IP for it.\n");
+                        }
                         
                         break;
                     }
@@ -176,7 +191,7 @@ int main(void){
                 continue; 
             }
 
-            if (socket_fd[i].revents & POLLIN) { //If there is an activity from this client
+            if (socket_fd[i].revents & (POLLIN | POLLHUP | POLLERR)) { //If there is an activity from this client
 
                 //buffer: pointer to the buffer containing the data to be sent.
                 //buffer size - subtract 1 for the null terminator at the end
@@ -207,10 +222,40 @@ int main(void){
                             if (buffer[j] == '\n') { //Marks the end of an username
                                 clients[i-1].registration[clients[i-1].registration_len] = '\0';  //Add the null terminator to the end of the username
 
-                                if (sscanf(clients[i-1].registration,"%63[^|]|%hu",clients[i-1].username,&clients[i-1].peer_port) == 2) {
+                                char shared_ip[INET_ADDRSTRLEN];
+                                struct in_addr checked_ip;
+
+                                if (sscanf(clients[i-1].registration,"%63[^|]|%hu|%15s",clients[i-1].username,&clients[i-1].peer_port,shared_ip) == 3 &&
+                                    inet_pton(AF_INET, shared_ip, &checked_ip) == 1) {
+
+                                    // Use the IP address that the peer shared
+                                    snprintf(clients[i-1].ip, INET_ADDRSTRLEN, "%s", shared_ip);
+
+                                    // Usernames must be unique, peers are found by name
+                                    int taken = 0;
+                                    for (int k = 0; k < MAX_CLIENTS; k++) {
+                                        if (clients[k].identified &&
+                                            strcmp(clients[k].username, clients[i-1].username) == 0) {
+                                            taken = 1;
+                                        }
+                                    }
+
+                                    if (taken) {
+                                        printf("Username already taken: %s\n", clients[i-1].username);
+                                        send_all(socket_fd[i].fd, "Username already taken\n", 23);
+                                        close(socket_fd[i].fd);
+                                        socket_fd[i].fd = -1;
+                                        memset(&clients[i-1], 0, sizeof(Client));
+                                        break;
+                                    }
+
                                     clients[i-1].identified = 1;
                                     printf("New client: %s\n", clients[i-1].username);
-                                    printf("Peer port: %hu\n", clients[i-1].peer_port);
+                                    printf("Peer address: %s:%hu\n", clients[i-1].ip, clients[i-1].peer_port);
+
+                                    // Sent once, right after the registration
+                                    send_client_list(clients, i-1);
+                                    broadcast_new_client(clients, i-1);
 
                                 } else {
                                     printf("Invalid client registration\n");
@@ -236,9 +281,6 @@ int main(void){
                             }
                         }
                     }
-
-                    send_client_list(clients, i-1);
-                    broadcast_new_client(clients, i-1);
                 }
             }
         }
@@ -287,7 +329,9 @@ void send_client_list(Client clients[], int client_index) {
         }
         
         if (clients[j].identified) { // Only send information about identified clients.
-            snprintf(msg, sizeof(msg), "PEER|%s|%s|%hu\n", clients[j].username, clients[j].ip, clients[j].peer_port); 
+            char ip[INET_ADDRSTRLEN];
+            address_for(&clients[j], client_fd, ip);
+            snprintf(msg, sizeof(msg), "PEER|%s|%s|%hu\n", clients[j].username, ip, clients[j].peer_port); 
             send_all(client_fd, msg, strlen(msg));
         }
     }
@@ -299,14 +343,15 @@ void broadcast_new_client(Client clients[], int new_client_index) {
 
     char msg[BUFFER_SIZE];
 
-    snprintf(msg, sizeof(msg), "JOIN|%s|%s|%hu\n", clients[new_client_index].username, clients[new_client_index].ip, clients[new_client_index].peer_port); //
-
     for (int j = 0; j < MAX_CLIENTS; j++) {
         if (j == new_client_index) { //If this is the new client, ignore
             continue;
         }
 
         if (clients[j].identified) {//Send to all identified clients
+            char ip[INET_ADDRSTRLEN];
+            address_for(&clients[new_client_index], clients[j].socket_fd, ip);
+            snprintf(msg, sizeof(msg), "JOIN|%s|%s|%hu\n", clients[new_client_index].username, ip, clients[new_client_index].peer_port); //
             send_all(clients[j].socket_fd, msg, strlen(msg));
         }
     }
@@ -327,4 +372,48 @@ void broadcast_client_left(Client clients[], int leaving_index) {
             send_all(clients[j].socket_fd, msg, strlen(msg));
         }
     }
+}
+
+// A client on the server's own machine may connect as 127.x, which other machines cannot reach.
+// In that case give the recipient the server's address that the recipient itself connected to.
+void address_for(const Client *peer, int recipient_fd, char ip[INET_ADDRSTRLEN]) {
+
+    snprintf(ip, INET_ADDRSTRLEN, "%s", peer->ip);
+
+    if (strncmp(peer->ip, "127.", 4) == 0) {
+
+        struct sockaddr_in local = {0};
+        socklen_t len = sizeof(local);
+
+        if (getsockname(recipient_fd, (struct sockaddr *)&local, &len) == 0) {
+            inet_ntop(AF_INET, &local.sin_addr, ip, INET_ADDRSTRLEN);
+        }
+    }
+}
+
+// Print the server's own network addresses, so nobody has to look them up
+void print_server_addresses(void) {
+
+    struct ifaddrs *list;
+
+    if (getifaddrs(&list) < 0) {
+        perror("Could not list network addresses");
+        return;
+    }
+
+    for (struct ifaddrs *item = list; item != NULL; item = item->ifa_next) {
+
+        if (item->ifa_addr == NULL || item->ifa_addr->sa_family != AF_INET ||
+            (item->ifa_flags & IFF_LOOPBACK)) {
+            continue;
+        }
+
+        char ip[INET_ADDRSTRLEN];
+        struct sockaddr_in *address = (struct sockaddr_in *)item->ifa_addr;
+
+        inet_ntop(AF_INET, &address->sin_addr, ip, sizeof(ip));
+        printf("Start chats with: ./chat %s   (%s)\n", ip, item->ifa_name);
+    }
+
+    freeifaddrs(list);
 }
