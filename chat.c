@@ -126,7 +126,6 @@ int main(int argc, char **argv){ //TODO int argc, char **argv
 
     char buffer[BUFFER_SIZE]; 
     char registration_msg[BUFFER_SIZE];
-    int registration_msg_len = 0;
     char message[BUFFER_SIZE];
     int message_len = 0;
     char input_line[BUFFER_SIZE];
