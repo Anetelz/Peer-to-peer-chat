@@ -656,8 +656,6 @@ void handle_user_input(char *line, Peer peers[]) {
     // Format the message and append '\n' to mark its end.
     snprintf(msg, sizeof(msg), "%s\n", line);
 
-    int sent_count = 0;
-
     // Send the message to all connected peers.
     for (int i = 0; i < MAX_PEERS; i++) {
 
@@ -665,15 +663,7 @@ void handle_user_input(char *line, Peer peers[]) {
             continue;
         }
 
-        if (send_all(peers[i].socket_fd, msg, strlen(msg)) == (int)strlen(msg)) {
-            sent_count++;
-        } else {
-            printf("Could not send to %s\n", peers[i].username);
-        }
-    }
-
-    if (sent_count == 0) {
-        printf("Message not sent: no connected peers\n");
+        send_all(peers[i].socket_fd, msg, strlen(msg));
     }
 }
 
