@@ -11,20 +11,19 @@
 #include <arpa/inet.h>
 
 #define PEER_PORT 8081 // For peer-to-peer communication
-#define SERVER_IP "127.0.0.1" //TODO - 
 #define SERVER_PORT 5000 // For the server to discover the client, send informaiton about other clients
 #define BUFFER_SIZE 256
 #define USERNAME_SIZE 64
-#define MAX_PEERS 10
+#define MAX_PEERS 10 
 
 typedef struct {
-    char username[USERNAME_SIZE];
+    char username[USERNAME_SIZE]; //
     char ip[INET_ADDRSTRLEN];
-    int socket_fd;  // TCP connection to this peer
-    int connected;  // Whether a TCP connection exists
     unsigned short peer_port;
+    int socket_fd;  //Peers tcp socket fd
+    int connected;  //does a connection exist?
     char inbox[BUFFER_SIZE]; // Partial line received from this peer
-    int inbox_len;
+    int inbox_len; 
 } Peer;
 
 int connect_to_peer(Peer *peer, const char *my_username);
@@ -37,105 +36,38 @@ int send_all(int fd, const char *msg, size_t len);
 void handle_user_input(char *line, Peer peers[]);
 void disconnect_peer(Peer peers[], struct pollfd fds[], int index);
 
-int main(int argc, char **argv){ //TODO int argc, char **argv
+int main(int argc, char **argv){ 
 
-    // Usage: ./chat [server_ip] [peer_port]
-    const char *server_ip = argc > 1 ? argv[1] : SERVER_IP;
-    int my_peer_port = argc > 2 ? atoi(argv[2]) : PEER_PORT;
+    //Usage: ./chat [server_ip] [peer_port]
+    const char *server_ip = argc > 1 ? argv[1] : "127.0.0.1"; 
+    int my_peer_port = argc > 2 ? atoi(argv[2]) : PEER_PORT; //The listening port
 
     if (my_peer_port <= 0 || my_peer_port > 65535) {
         printf("Invalid peer port\n");
         exit(EXIT_FAILURE);
     }
 
-    // A send() to a closed connection must return an error, not kill the program
-    signal(SIGPIPE, SIG_IGN);
-
-    // No stdio buffering, so that poll() and read() see all of the keyboard input
-    setvbuf(stdin, NULL, _IONBF, 0);
-    setvbuf(stdout, NULL, _IONBF, 0);
 
     //--------------------------------Creating the username
 
     //Getting the username at the beginning of the session
     char username[USERNAME_SIZE] = "Anonymous";
     printf("Enter your username: ");
-    if (scanf("%49s", username) != 1 || strchr(username, '|')) {
+
+    if (scanf("%63s", username) != 1 || strchr(username, '|')) { //The username should not contain '|'
         printf("Invalid username\n");
         exit(EXIT_FAILURE);
     }
 
-    // Discard the rest of the username line
+    //Discard the rest of the username line after a space
     int ch;
     while ((ch = getchar()) != '\n' && ch != EOF) {
-    }
-
-    //--------------------------------Creating a peer listening port
-
-    int peer_socket_fd;
-    struct sockaddr_in peer_address = {0};
-    int opt = 1;
-
-    //Creating the socket (file descriptor)
-    if((peer_socket_fd = socket(AF_INET, SOCK_STREAM, 0)) < 0){ // IPv4, TCP,   //Note: Alternatives - AF_INET6 for ipv6 and SOCK_DGRAM for UDP
-        perror("Socket creation failed");
-        exit(EXIT_FAILURE);
-    }
-
-    //Note: Optional but helps in reuse of address and port. Prevents error such as: “address already in use”.
-    if (setsockopt(peer_socket_fd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt))) {
-        perror("Error with setsockopt");
-        close(peer_socket_fd);
-        exit(EXIT_FAILURE);
-    } 
-
-    //Setting up the address of the current client socket (ip type, ip and port)
-    peer_address.sin_family = AF_INET; //IP address type - IPv4
-    peer_address.sin_addr.s_addr = INADDR_ANY; //IP address  //Note: Allows this socket to receive messages sent to this port on any of the machine's local IPv4 addresses.
-    peer_address.sin_port = htons(my_peer_port); //Port  
-
-    //Bind socket to address
-    //Note: bind(sockfd, sockaddr *addr, socklen_t addrlen);
-    //Note: addr: pointer to a struct sockaddr that contains the IP address and port number to bind the socket
-    //If no port was given and this one is taken (second chat on the same machine), try the next one
-    int bind_status;
-    while ((bind_status = bind(peer_socket_fd, (struct sockaddr *)&peer_address, sizeof(peer_address))) < 0 &&
-           argc <= 2 && errno == EADDRINUSE && my_peer_port < PEER_PORT + MAX_PEERS) {
-        peer_address.sin_port = htons(++my_peer_port);
-    }
-    if (bind_status < 0) { 
-        perror("Server bind failure!");
-        close(peer_socket_fd);
-        exit(EXIT_FAILURE);
-    } 
-
-    //Start waiting for a peer to try connecting
-    //Note: listen(sockfd, backlog);
-    //Note: backlog - the size of the queue holding the pending connections while the client is waiting to accept a connection
-    if (listen(peer_socket_fd, MAX_PEERS) < 0) {
-        perror("Peer error with listen()");
-        close(peer_socket_fd);
-        exit(EXIT_FAILURE);
     }
 
     //----------------------------------Creating a connection with the server
 
     int network_socket_fd; //Declaring the socket
-    int peer_listen_fd = peer_socket_fd;
     struct sockaddr_in server_address = {0};
-
-    char buffer[BUFFER_SIZE]; 
-    char registration_msg[BUFFER_SIZE];
-    char message[BUFFER_SIZE];
-    int message_len = 0;
-    char input_line[BUFFER_SIZE];
-    int input_len = 0;
-
-    Peer peers[MAX_PEERS] = {0};
-    int peer_count = 0;
-    for (int i = 0; i < MAX_PEERS; i++) {
-        peers[i].socket_fd = -1;
-    }
 
     //Creating the client socket (file descriptor)
     if((network_socket_fd = socket(AF_INET, SOCK_STREAM, 0)) < 0){ // IPv4, TCP,   //Note: Alternatives - AF_INET6 for ipv6 and SOCK_DGRAM for UDP
@@ -157,17 +89,58 @@ int main(int argc, char **argv){ //TODO int argc, char **argv
     //connect(sockfd, sockaddr *addr, socklen_t addrlen);
     //addr: pointer to struct sockaddr containing the server's IP address and port number.
     //addrlen: size of the addr.
-    int connection_status = connect(network_socket_fd, (struct sockaddr*)&server_address, sizeof(server_address));
-    if (connection_status < 0) {
+    if (connect(network_socket_fd, (struct sockaddr*)&server_address, sizeof(server_address)) < 0) {
         printf("\nConnection Failed. Maybe the server is not up? - check it \n");
         close(network_socket_fd);
         exit(EXIT_FAILURE);
     }
     printf("Connected to a server.\n");
 
+    //--------------------------------Creating a peer listening port
+    int peer_listen_fd;
+    struct sockaddr_in peer_address = {0};
+    int opt = 1;
+
+    //Creating the socket (file descriptor)
+    if((peer_listen_fd = socket(AF_INET, SOCK_STREAM, 0)) < 0){ // IPv4, TCP,   //Note: Alternatives - AF_INET6 for ipv6 and SOCK_DGRAM for UDP
+        perror("Socket creation failed");
+        exit(EXIT_FAILURE);
+    }
+
+    //Note: Optional but helps in reuse of address and port. Prevents error such as: “address already in use”.
+    //Does not allow two ordinary listening sockets to bind simultaneously to the same IP address and port
+    if (setsockopt(peer_listen_fd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt))) {
+        perror("Error with setsockopt");
+        close(peer_listen_fd);
+        exit(EXIT_FAILURE);
+    } 
+
+    //Setting up the address of the current client socket (ip type, ip and port)
+    peer_address.sin_family = AF_INET; //IP address type - IPv4
+    peer_address.sin_addr.s_addr = INADDR_ANY; //IP address  //Note: Allows this socket to receive messages sent to this port on any of the machine's local IPv4 addresses.
+    peer_address.sin_port = htons(my_peer_port); //Port  
+
+    //Bind socket to address
+    //Note: bind(sockfd, sockaddr *addr, socklen_t addrlen);
+    //Note: addr: pointer to a struct sockaddr that contains the IP address and port number to bind the socket
+    if (bind(peer_listen_fd, (struct sockaddr *)&peer_address, sizeof(peer_address)) < 0) { 
+        perror("Server bind failure!");
+        close(peer_listen_fd);
+        exit(EXIT_FAILURE);
+    } 
+
+    //Start waiting for a peer to try connecting
+    //Note: listen(sockfd, backlog);
+    //Note: backlog - the size of the queue holding the pending connections while the client is waiting to accept a connection
+    if (listen(peer_listen_fd, MAX_PEERS) < 0) {
+        perror("Peer error with listen()");
+        close(peer_listen_fd);
+        exit(EXIT_FAILURE);
+    }
+
     //--------------------------------Creating a connection pool
     struct pollfd fds[MAX_PEERS + 3];
-    
+
     // Discovery server socket
     fds[0].fd = network_socket_fd;
     fds[0].events = POLLIN;
@@ -184,55 +157,52 @@ int main(int argc, char **argv){ //TODO int argc, char **argv
 
     // Keyboard input (last position, so the peer positions stay the same)
     fds[MAX_PEERS + 2].fd = STDIN_FILENO;
-    fds[MAX_PEERS + 2].events = POLLIN;
+    fds[MAX_PEERS + 2].events = POLLIN; 
 
     //---------------------------------------Exchanging information with the server
 
-    //Find out our own IP address: the local address of the connection to the server
-    struct sockaddr_in my_address = {0};
-    socklen_t my_addrlen = sizeof(my_address);
-    char my_ip[INET_ADDRSTRLEN];
+    char buffer[BUFFER_SIZE]; 
+    char registration_msg[BUFFER_SIZE];
+    char message[BUFFER_SIZE];
+    int message_len = 0;
+    char input_line[BUFFER_SIZE];
+    int input_len = 0;
 
-    if (getsockname(network_socket_fd, (struct sockaddr *)&my_address, &my_addrlen) < 0) {
-        perror("Could not find own IP address");
-        close(network_socket_fd);
-        exit(EXIT_FAILURE);
+    Peer peers[MAX_PEERS] = {0};
+    int peer_count = 0;
+    for (int i = 0; i < MAX_PEERS; i++) {
+        peers[i].socket_fd = -1;
     }
-    inet_ntop(AF_INET, &my_address.sin_addr, my_ip, sizeof(my_ip));
-    printf("My address: %s:%d\n", my_ip, my_peer_port);
-
+    
     //-----------Registration message
     //Formats the username message
-    snprintf(registration_msg, sizeof(registration_msg),"%s|%d|%s\n", username, my_peer_port, my_ip); //Alice|8080\n
+    snprintf(registration_msg, sizeof(registration_msg),"%s|%d\n", username, my_peer_port); //Alice|8080\n
     send_all(network_socket_fd, registration_msg, strlen(registration_msg)); //Sends the message to server
-
-    printf("Type a message to send it to everyone, @name message for one peer, /peers or /quit\n");
-
     
     while (1) {
 
-        int poll_count = poll(fds, MAX_PEERS + 3, -1);
+        int activity = poll(fds, MAX_PEERS + 3, -1); //activity from sockets
 
-        if (poll_count < 0) {
+        if (activity < 0) {
             perror("Poll failed");
             break;
         }
 
         //--------------------------Receive messages from discovery server
 
-        if (fds[0].revents & POLLIN) {
+        if (fds[0].revents & POLLIN) { //Server socket
 
             char server_buffer[BUFFER_SIZE];
 
             ssize_t valread = recv(network_socket_fd, server_buffer,sizeof(server_buffer), 0); 
 
             if (valread <= 0) {
-                printf("Discovery server disconnected\n");
+                printf("Discovery server disconnected.\n");
                 close(network_socket_fd);
+                //peer connections are still valid
 
-                // Keep running: peer connections are direct and do not need the server
                 network_socket_fd = -1;
-                fds[0].fd = -1;      // poll() ignores negative descriptors
+                fds[0].fd = -1;     
                 fds[0].revents = 0;
                 message_len = 0;     // Drop any half-received server message
                 valread = 0;         // Nothing from the server to process below
@@ -241,18 +211,17 @@ int main(int argc, char **argv){ //TODO int argc, char **argv
 
             for (ssize_t j = 0; j < valread; j++) {
 
-                if (server_buffer[j] == '\n') {
+                if (server_buffer[j] == '\n') {//End of message
                     message[message_len] = '\0';
                     process_server_message(message, peers, &peer_count,username,fds);
                     message_len = 0;
                 }
-
+                //Saving message
                 else if (message_len < BUFFER_SIZE - 1) {
                     message[message_len++] = server_buffer[j];
                 }
 
-                else {
-
+                else {//Invalid message
                     printf("Server message too long\n");
                     message_len = 0;
                 }
@@ -260,27 +229,20 @@ int main(int argc, char **argv){ //TODO int argc, char **argv
         }
 
 
-        /* --------------------------------------------------
-        2. ACCEPT INCOMING PEER CONNECTIONS
-        -------------------------------------------------- */
+        // ---------------------------------Accept new peer connections
 
-        if (fds[1].revents & POLLIN) {
+        if (fds[1].revents & POLLIN) { //Listening socket
 
             struct sockaddr_in incoming_address = {0};
             socklen_t incoming_addrlen = sizeof(incoming_address);
 
-            int new_peer_fd = accept(peer_listen_fd,
-                                    (struct sockaddr *)&incoming_address,
-                                    &incoming_addrlen);
+            int new_peer_fd = accept(peer_listen_fd,(struct sockaddr *)&incoming_address,&incoming_addrlen);
 
             if (new_peer_fd < 0) {
-
                 perror("Peer accept failed");
-
             }
 
             else {
-
                 char hello_buffer[USERNAME_SIZE + 16];
                 int hello_len = 0;
                 int valid_hello = 0;
@@ -291,43 +253,32 @@ int main(int argc, char **argv){ //TODO int argc, char **argv
                 */
 
                 while (hello_len < (int)sizeof(hello_buffer) - 1) {
-
                     char c;
-
-                    ssize_t received = recv(new_peer_fd, &c, 1, 0);
+                    ssize_t received = recv(new_peer_fd, &c, 1, 0); //Initial hello message from peer
 
                     if (received <= 0) {
                         break;
                     }
 
                     if (c == '\n') {
-
                         hello_buffer[hello_len] = '\0';
                         valid_hello = 1;
                         break;
-
                     }
 
                     hello_buffer[hello_len++] = c;
                 }
 
-
                 if (!valid_hello) {
-
                     printf("Invalid or incomplete peer handshake\n");
                     close(new_peer_fd);
-
                 }
 
                 else {
-
                     char message_type[16];
                     char incoming_username[USERNAME_SIZE];
 
-                    if (sscanf(hello_buffer,
-                            "%15[^|]|%63s",
-                            message_type,
-                            incoming_username) == 2 &&
+                    if (sscanf(hello_buffer,"%15[^|]|%63s",message_type,incoming_username) == 2 &&
                         strcmp(message_type, "HELLO") == 0) {
 
                         int index = find_peer(peers, incoming_username);
@@ -335,30 +286,21 @@ int main(int argc, char **argv){ //TODO int argc, char **argv
                         // Over a network the HELLO can arrive before the server's message
                         if (index < 0) {
                             char incoming_ip[INET_ADDRSTRLEN];
-                            inet_ntop(AF_INET, &incoming_address.sin_addr,
-                                      incoming_ip, sizeof(incoming_ip));
-                            index = add_peer(peers, &peer_count,
-                                             incoming_username, incoming_ip, PEER_PORT);
+                            inet_ntop(AF_INET, &incoming_address.sin_addr,incoming_ip, sizeof(incoming_ip));
+                            index = add_peer(peers, &peer_count,incoming_username, incoming_ip, PEER_PORT);
                         }
 
                         if (index < 0) {
-
                             printf("Unknown peer: %s\n", incoming_username);
                             close(new_peer_fd);
-
                         }
 
                         else if (peers[index].connected) {
-
-                            printf("Already connected to %s\n",
-                                incoming_username);
-
+                            printf("Already connected to %s\n",incoming_username);
                             close(new_peer_fd);
-
                         }
 
                         else {
-
                             peers[index].socket_fd = new_peer_fd;
                             peers[index].connected = 1;
 
@@ -369,26 +311,17 @@ int main(int argc, char **argv){ //TODO int argc, char **argv
                             printf("Accepted connection from %s\n",
                                 peers[index].username);
                         }
-
-                    }
-
-                    else {
-
+                    } else {
                         printf("Invalid peer handshake\n");
                         close(new_peer_fd);
-
                     }
                 }
             }
         }
 
-
-        /* --------------------------------------------------
-        3. RECEIVE MESSAGES FROM CONNECTED PEERS
-        -------------------------------------------------- */
+        // --------------------------Receive messages from peers
 
         for (int i = 0; i < MAX_PEERS; i++) {
-
             int peer_fd = fds[i + 2].fd;
 
             if (peer_fd < 0) {
@@ -396,69 +329,48 @@ int main(int argc, char **argv){ //TODO int argc, char **argv
             }
 
             if (fds[i + 2].revents & POLLIN) {
-
                 char peer_buffer[BUFFER_SIZE];
-
-                ssize_t valread = recv(peer_fd,
-                                    peer_buffer,
-                                    sizeof(peer_buffer) - 1,
-                                    0);
+                ssize_t valread = recv(peer_fd,peer_buffer,sizeof(peer_buffer) - 1,0);
 
                 if (valread <= 0) {
-
                     printf("Peer %s disconnected\n", peers[i].username);
-
                     disconnect_peer(peers, fds, i);
 
-                    /* Keep the peer's username and address.
-                    They may reconnect later. */
-
+                    /* Keep the peer's username and address.They may reconnect later. */
                 }
 
                 else {
-
                     // TCP is a stream: print only complete lines
                     for (ssize_t j = 0; j < valread; j++) {
 
-                        if (peer_buffer[j] != '\n') {
+                        if (peer_buffer[j] != '\n') {  //If the message is not complete
                             peers[i].inbox[peers[i].inbox_len++] = peer_buffer[j];
                         }
 
-                        if (peer_buffer[j] == '\n' ||
-                            peers[i].inbox_len == BUFFER_SIZE - 1) {
-
+                        if (peer_buffer[j] == '\n' || peers[i].inbox_len == BUFFER_SIZE - 1) { //Complete message
                             peers[i].inbox[peers[i].inbox_len] = '\0';
-
-                            printf("%s: %s\n",
-                                peers[i].username,
-                                peers[i].inbox);
-
+                            printf("%s: %s\n",peers[i].username,peers[i].inbox);
                             peers[i].inbox_len = 0;
                         }
                     }
                 }
             }
-
-
-            /* Handle errors or a peer closing its connection. */
-
+            //Handle errors or a peer closing its connection. 
             else if (fds[i + 2].revents & (POLLHUP | POLLERR | POLLNVAL)) {
-
                 printf("Connection with %s lost\n", peers[i].username);
-
                 disconnect_peer(peers, fds, i);
             }
         }
 
 
-        /* --------------------------------------------------
-        4. HANDLE DISCOVERY SERVER DISCONNECTION
-        -------------------------------------------------- */
+        //--------------------------Server disconnects
 
-        if (fds[0].revents & (POLLHUP | POLLERR | POLLNVAL)) {
+        if (fds[0].revents & (POLLHUP | POLLERR | POLLNVAL)) { 
+            /*POLLHUP: The other side has closed the connection (hangup).
+            POLLERR: An error occurred on the socket.
+            POLLNVAL: The file descriptor is invalid.*/
 
             printf("Discovery server connection lost\n");
-
             close(network_socket_fd);
 
             // Same as above: stop watching the server, but stay in the chat
@@ -466,14 +378,12 @@ int main(int argc, char **argv){ //TODO int argc, char **argv
             fds[0].fd = -1;
             fds[0].revents = 0;
         }
+        //---------------------------------Send messages to peers
 
-
-        /* --------------------------------------------------
-        5. SEND WHAT THE USER TYPED TO THE PEERS
-        -------------------------------------------------- */
-
+        // Check whether there is keyboard input or the input stream has been closed.
         if (fds[MAX_PEERS + 2].revents & (POLLIN | POLLHUP)) {
 
+            // Read available keyboard input into buffer.
             ssize_t valread = read(STDIN_FILENO, buffer, sizeof(buffer));
 
             if (valread <= 0) { // Ctrl+D
@@ -482,9 +392,10 @@ int main(int argc, char **argv){ //TODO int argc, char **argv
 
             int quit = 0;
 
+            //Process each character that was read.
             for (ssize_t j = 0; j < valread && !quit; j++) {
 
-                if (buffer[j] == '\n') {
+                if (buffer[j] == '\n') { //Message end
                     input_line[input_len] = '\0';
                     input_len = 0;
 
@@ -495,7 +406,7 @@ int main(int argc, char **argv){ //TODO int argc, char **argv
                     }
                 }
 
-                else if (input_len < BUFFER_SIZE - 2) {
+                else if (input_len < BUFFER_SIZE - 2) { //Message not complete
                     input_line[input_len++] = buffer[j];
                 }
             }
@@ -505,7 +416,6 @@ int main(int argc, char **argv){ //TODO int argc, char **argv
             }
         }
     }
-
 
     //Closing the socket
     if (network_socket_fd >= 0) { // It is already closed if the server went down
@@ -531,17 +441,13 @@ int connect_to_peer(Peer *peer, const char *my_username) {
     peer_address.sin_family = AF_INET;
     peer_address.sin_port = htons(peer->peer_port);
 
-    if (inet_pton(AF_INET, peer->ip,
-                  &peer_address.sin_addr) <= 0) {
-
+    if (inet_pton(AF_INET, peer->ip, &peer_address.sin_addr) <= 0) {
         perror("Invalid peer IP");
         close(peer_fd);
         return -1;
     }
 
-    if (connect(peer_fd, (struct sockaddr *)&peer_address,
-                sizeof(peer_address)) < 0) {
-
+    if (connect(peer_fd, (struct sockaddr *)&peer_address, sizeof(peer_address)) < 0) {
         perror("Peer connection failed");
         close(peer_fd);
         return -1;
@@ -550,11 +456,9 @@ int connect_to_peer(Peer *peer, const char *my_username) {
     // Identify ourselves to the peer.
     char hello_msg[USERNAME_SIZE + 16];
 
-    snprintf(hello_msg, sizeof(hello_msg),
-             "HELLO|%s\n", my_username);
+    snprintf(hello_msg, sizeof(hello_msg),"HELLO|%s\n", my_username);
 
-    if (send_all(peer_fd, hello_msg, strlen(hello_msg)) < 0) {
-
+    if (send_all(peer_fd, hello_msg, strlen(hello_msg)) < 0) { //Sending hello message with username
         perror("Handshake send failed");
         close(peer_fd);
         return -1;
@@ -619,16 +523,14 @@ int add_peer(Peer peers[], int *peer_count, const char *username, const char *ip
     index = find_free_peer_slot(peers);
 
     if (index < 0) {
-        printf("Maximum number of peers reached\n");
+        printf("Maximum number of peers reached.\n");
         return -1;
     }
 
-    // Store peer information.
-    snprintf(peers[index].username, USERNAME_SIZE,
-             "%s", username);
+    //Store peer information.
+    snprintf(peers[index].username, USERNAME_SIZE, "%s", username);
 
-    snprintf(peers[index].ip, INET_ADDRSTRLEN,
-             "%s", ip);
+    snprintf(peers[index].ip, INET_ADDRSTRLEN, "%s", ip);
 
     peers[index].peer_port = port;
 
@@ -645,9 +547,9 @@ int add_peer(Peer peers[], int *peer_count, const char *username, const char *ip
     return index;
 }
 
-void process_server_message(char *message,Peer peers[],int *peer_count,const char *my_username,struct pollfd fds[]) {
-    if (strcmp(message, "LIST") == 0 ||
-        strcmp(message, "END") == 0) {
+void process_server_message(char *message, Peer peers[], int *peer_count, const char *my_username, struct pollfd fds[]) {
+
+    if (strcmp(message, "LIST") == 0 || strcmp(message, "END") == 0) {
         return;
     }
 
@@ -657,35 +559,35 @@ void process_server_message(char *message,Peer peers[],int *peer_count,const cha
     unsigned short peer_port;
 
     // PEER or JOIN message.
-    if (sscanf(message, "%15[^|]|%63[^|]|%15[^|]|%hu",
-               type, peer_username, peer_ip, &peer_port) == 4) {
+    if (sscanf(message, "%15[^|]|%63[^|]|%15[^|]|%hu", type, peer_username, peer_ip, &peer_port) == 4) {
 
-        if (strcmp(type, "PEER") == 0 ||
-            strcmp(type, "JOIN") == 0) {
+        if (strcmp(type, "PEER") == 0 || strcmp(type, "JOIN") == 0) {
 
             // Add peer if not already present.
-            int index = add_peer(peers, peer_count,
-                                 peer_username, peer_ip, peer_port);
+            int index = add_peer(peers, peer_count, peer_username, peer_ip, peer_port);
 
             if (index < 0) {
                 return;
             }
 
-            // Do not connect if already connected.
-            if (peers[index].connected) {
+            // JOIN: Save the new peer, but do not initiate a connection.
+            if (strcmp(type, "JOIN") == 0) {
+                printf("New peer joined: %s\n", peer_username);
                 return;
             }
 
-            // Alphabetically smaller username initiates.
-            if (strcmp(my_username, peer_username) < 0) {
+            // PEER: Connect to existing peer if not already connected.
+            if (strcmp(type, "PEER") == 0) {
 
-                peers[index].socket_fd =
-                    connect_to_peer(&peers[index], my_username);
+                if (peers[index].connected) {
+                    return;
+                }
+
+                peers[index].socket_fd = connect_to_peer(&peers[index], my_username);
 
                 if (peers[index].socket_fd >= 0) {
 
                     peers[index].connected = 1;
-
                     // Add socket to poll array.
                     fds[index + 2].fd = peers[index].socket_fd;
                     fds[index + 2].events = POLLIN;
@@ -724,8 +626,6 @@ void process_server_message(char *message,Peer peers[],int *peer_count,const cha
 
         return;
     }
-
-    printf("Unknown server message: %s\n", message);
 }
 
 int send_all(int fd, const char *msg, size_t len) {
@@ -748,55 +648,24 @@ int send_all(int fd, const char *msg, size_t len) {
 
 void handle_user_input(char *line, Peer peers[]) {
 
-    if (line[0] == '\0') {
+    if (line[0] == '\0') { //Ignore empty messages
         return;
     }
+    char msg[BUFFER_SIZE + 1];
 
-    // List the known peers.
-    if (strcmp(line, "/peers") == 0) {
-
-        for (int i = 0; i < MAX_PEERS; i++) {
-            if (peers[i].username[0] != '\0') {
-                printf("%s (%s:%hu) %s\n",
-                       peers[i].username, peers[i].ip, peers[i].peer_port,
-                       peers[i].connected ? "connected" : "not connected");
-            }
-        }
-        return;
-    }
-
-    const char *target = NULL;
-    char *text = line;
-
-    // Private message: @name message
-    if (line[0] == '@') {
-
-        char *space = strchr(line, ' ');
-
-        if (space == NULL) {
-            printf("Usage: @name message\n");
-            return;
-        }
-
-        *space = '\0';
-        target = line + 1;
-        text = space + 1;
-    }
-
-    char msg[BUFFER_SIZE + 16];
-
-    snprintf(msg, sizeof(msg), "%s%s\n", target ? "(private) " : "", text);
+    // Format the message and append '\n' to mark its end.
+    snprintf(msg, sizeof(msg), "%s\n", line);
 
     int sent_count = 0;
 
+    // Send the message to all connected peers.
     for (int i = 0; i < MAX_PEERS; i++) {
 
-        if (!peers[i].connected ||
-            (target && strcmp(peers[i].username, target) != 0)) {
+        if (!peers[i].connected) {
             continue;
         }
 
-        if (send_all(peers[i].socket_fd, msg, strlen(msg)) == 0) {
+        if (send_all(peers[i].socket_fd, msg, strlen(msg)) == (int)strlen(msg)) {
             sent_count++;
         } else {
             printf("Could not send to %s\n", peers[i].username);
@@ -804,7 +673,7 @@ void handle_user_input(char *line, Peer peers[]) {
     }
 
     if (sent_count == 0) {
-        printf("Message not sent: no matching connected peer\n");
+        printf("Message not sent: no connected peers\n");
     }
 }
 

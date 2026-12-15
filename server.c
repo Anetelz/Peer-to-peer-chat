@@ -14,7 +14,7 @@
 <arpa/inet.h>	inet_pton(), inet_ntop()
 */
 
-#define DISCOVERY_PORT 5000 //Note: Must be the same for the client
+#define DISCOVERY_PORT 5000 //Note: Must be the same for the client (SERVER_PORT)
 #define BUFFER_SIZE 256
 #define MAX_CLIENTS 10 //for pool
 #define USERNAME_SIZE 64
@@ -26,10 +26,9 @@ typedef struct {
     unsigned short port; //port
     int username_len; //how many characters have arrived so far
     int identified; //has a full username been received
-    unsigned short peer_port;
-    char registration[USERNAME_SIZE + 16];
-    int registration_len;
-
+    unsigned short peer_port; //this users listening port
+    char registration[USERNAME_SIZE + 16]; //16 for
+    int registration_len; 
 } Client;
 
 int send_all(int fd, const char *msg, size_t len);
@@ -42,22 +41,16 @@ void print_server_addresses(void);
 
 int main(void){
 
-    //int user_count = 0;
-    //char previous_ip[INET_ADDRSTRLEN]; //TODO
-    //unsigned short previous_tcp_port; //TODO
-    Client clients[MAX_CLIENTS] = {0}; //client array
-
-    // A send() to a closed connection must return an error, not kill the server
-    signal(SIGPIPE, SIG_IGN);
-    setvbuf(stdout, NULL, _IONBF, 0);
-
     //------------------------------------------Setting up the server socket
-    char buffer[BUFFER_SIZE];
+    
     int server_socket_fd; //Declaring the socket
     int client_socket_fd; // Declaring the connected socket 
     struct sockaddr_in server_address = {0};  //Declaring the socket's address, it is currently empty
     socklen_t server_addrlen = sizeof(server_address);
     int opt = 1;
+    
+    Client clients[MAX_CLIENTS] = {0}; //client array
+    char buffer[BUFFER_SIZE];
 
     //Creating the socket (file descriptor)
     if((server_socket_fd = socket(AF_INET, SOCK_STREAM, 0)) < 0){ // IPv4, TCP,   //Note: Alternatives - AF_INET6 for ipv6 and SOCK_DGRAM for UDP
@@ -137,8 +130,7 @@ int main(void){
             -extracts the first connection request from the queue of pending connections for the listening socket, socket_fd;
             -creates a new connected socket using the accept() function;
             -returns a new file descriptor referring to that new socket;
-            In this case, once you accept a client, you move on to communicating with that client.
-            If you wait for that client to send something, you cannot return to accept() until you're finished.*/
+            */
             //Note: new_socket= accept(sockfd, sockaddr *addr, socklen_t *addrlen);
             client_socket_fd = accept(server_socket_fd, (struct sockaddr*)&client_address, &client_addrlen);
 
@@ -162,13 +154,9 @@ int main(void){
                         //Store TCP port
                         clients[i-1].port = ntohs(client_address.sin_port);
 
-                        printf("New client connected!\n");
+                        printf("New client connected!");
                         printf("IP: %s\n", clients[i-1].ip);
                         printf("TCP port: %hu\n", clients[i-1].port);
-
-                        if (strncmp(clients[i-1].ip, "127.", 4) == 0) {
-                            printf("Local client: other machines will be given this server's network IP for it.\n");
-                        }
                         
                         break;
                     }
@@ -177,9 +165,7 @@ int main(void){
                 if (i > MAX_CLIENTS) {
                     printf("Maximum number of clients reached\n");
                     close(client_socket_fd); 
-                } else {
-                    printf("New client connected! Socket: %d\n", client_socket_fd);
-                }
+                } 
             }
         }
 
@@ -215,23 +201,18 @@ int main(void){
 
                 } else { //If a message was received
 
-                    //-------------------------------------Adding usernames to new clients (identifying)
+        //-------------------------------------Adding usernames to new clients (identifying)
+
                     if (!clients[i-1].identified) {//If we haven't received the full username yet
+                        
                         for (ssize_t j = 0; j < valread; j++) { //For every read byte in valread
 
                             if (buffer[j] == '\n') { //Marks the end of an username
                                 clients[i-1].registration[clients[i-1].registration_len] = '\0';  //Add the null terminator to the end of the username
-
-                                char shared_ip[INET_ADDRSTRLEN];
-                                struct in_addr checked_ip;
-
-                                if (sscanf(clients[i-1].registration,"%63[^|]|%hu|%15s",clients[i-1].username,&clients[i-1].peer_port,shared_ip) == 3 &&
-                                    inet_pton(AF_INET, shared_ip, &checked_ip) == 1) {
-
-                                    // Use the IP address that the peer shared
-                                    snprintf(clients[i-1].ip, INET_ADDRSTRLEN, "%s", shared_ip);
-
-                                    // Usernames must be unique, peers are found by name
+                                
+                                if (sscanf(clients[i-1].registration,"%63[^|]|%hu",clients[i-1].username,&clients[i-1].peer_port) == 2) { //username|port
+                                    
+                                    // Usernames must be unique, peers are found by name in chat.c
                                     int taken = 0;
                                     for (int k = 0; k < MAX_CLIENTS; k++) {
                                         if (clients[k].identified &&
@@ -249,9 +230,10 @@ int main(void){
                                         break;
                                     }
 
+
                                     clients[i-1].identified = 1;
-                                    printf("New client: %s\n", clients[i-1].username);
-                                    printf("Peer address: %s:%hu\n", clients[i-1].ip, clients[i-1].peer_port);
+                                    printf("Username: %s\n", clients[i-1].username);
+
 
                                     // Sent once, right after the registration
                                     send_client_list(clients, i-1);
@@ -287,8 +269,6 @@ int main(void){
 
     }
 
-
-
     //Closing the connection socket
     close(client_socket_fd);
 
@@ -304,7 +284,7 @@ int send_all(int client_fd, const char *msg, size_t len) {// the file descriptor
     size_t total_sent = 0;
     while (total_sent < len) {
 
-        ssize_t sent = send(client_fd, msg + total_sent, len - total_sent, 0);
+        ssize_t sent = send(client_fd, msg + total_sent, len - total_sent, 0); //returns the number of bytes successfully accepted by the local operating system's socket buffer
 
         if (sent <= 0) {
             return -1;
@@ -351,7 +331,7 @@ void broadcast_new_client(Client clients[], int new_client_index) {
         if (clients[j].identified) {//Send to all identified clients
             char ip[INET_ADDRSTRLEN];
             address_for(&clients[new_client_index], clients[j].socket_fd, ip);
-            snprintf(msg, sizeof(msg), "JOIN|%s|%s|%hu\n", clients[new_client_index].username, ip, clients[new_client_index].peer_port); //
+            snprintf(msg, sizeof(msg), "JOIN|%s|%s|%hu\n", clients[new_client_index].username, ip, clients[new_client_index].peer_port); 
             send_all(clients[j].socket_fd, msg, strlen(msg));
         }
     }
@@ -361,8 +341,10 @@ void broadcast_client_left(Client clients[], int leaving_index) {
 
     char msg[BUFFER_SIZE];
 
-    snprintf(msg, sizeof(msg),"LEAVE|%s\n",clients[leaving_index].username);
+    //Format
+    snprintf(msg, sizeof(msg),"LEAVE|%s\n",clients[leaving_index].username); //formatted string writer  
 
+    //Send
     for (int j = 0; j < MAX_CLIENTS; j++) {
         if (j == leaving_index) { //Do not anounce to the client who left
             continue;
@@ -391,28 +373,37 @@ void address_for(const Client *peer, int recipient_fd, char ip[INET_ADDRSTRLEN])
     }
 }
 
-// Print the server's own network addresses, so nobody has to look them up
+//Prints the server's own network addresses, so nobody has to look them up
 void print_server_addresses(void) {
 
-    struct ifaddrs *list;
+    struct ifaddrs *list; //list of network interfaces
 
-    if (getifaddrs(&list) < 0) {
+    if (getifaddrs(&list) < 0) { //Retrieve information about all network interfaces on this machine
         perror("Could not list network addresses");
         return;
     }
 
+    //Iterate through all network interfaces in the linked list
     for (struct ifaddrs *item = list; item != NULL; item = item->ifa_next) {
 
-        if (item->ifa_addr == NULL || item->ifa_addr->sa_family != AF_INET ||
-            (item->ifa_flags & IFF_LOOPBACK)) {
+        if (item->ifa_addr == NULL || item->ifa_addr->sa_family != AF_INET ||(item->ifa_flags & IFF_LOOPBACK)) {
             continue;
         }
 
         char ip[INET_ADDRSTRLEN];
         struct sockaddr_in *address = (struct sockaddr_in *)item->ifa_addr;
 
+        //Convert the IPv4 address from binary format to a string
         inet_ntop(AF_INET, &address->sin_addr, ip, sizeof(ip));
-        printf("Start chats with: ./chat %s   (%s)\n", ip, item->ifa_name);
+
+        printf("Start chats with: ./chat %s   (%s)\n", ip, item->ifa_name); //ip address + network interface name
+
+        /* ifa_names:
+        lo	Loopback, excluded
+        enp0s3	Ethernet or bridged network
+        wlan0	Wi-Fi
+        docker0	Docker virtual network
+        */
     }
 
     freeifaddrs(list);
